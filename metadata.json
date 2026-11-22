@@ -1,0 +1,6 @@
+{
+  "name": "Python Programming – Assessment",
+  "description": "Interactive theory and practical Python coding quiz for beginner to intermediate students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
