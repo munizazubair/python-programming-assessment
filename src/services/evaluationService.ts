@@ -1,4 +1,16 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  writeBatch,
+} from 'firebase/firestore';
 import { QUIZ_QUESTIONS, SECTION_META, TOTAL_MARKS } from '../data/questions';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   CodingEvaluationResult,
   CodingQuestionData,
@@ -11,7 +23,7 @@ import {
 } from '../types/quiz';
 import { pyodideService } from './pyodideService';
 
-const STORAGE_KEY = 'py_week4_assessment_submissions_v1';
+const SUBMISSIONS_COLLECTION = 'submissions';
 
 export function normalizeTextForComparison(value: string): string {
   return value
@@ -137,6 +149,79 @@ export async function evaluateCodingQuestion(
   };
 }
 
+function sanitizeSubmissionForFirestore(record: QuizSubmissionRecord) {
+  const sanitizedMcqAnswers: Record<string, 'A' | 'B' | 'C' | 'D'> = {};
+  for (const [k, v] of Object.entries(record.mcqAnswers)) {
+    if (v === 'A' || v === 'B' || v === 'C' || v === 'D') {
+      sanitizedMcqAnswers[String(k)] = v;
+    }
+  }
+
+  const sanitizedCodingAnswers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(record.codingAnswers)) {
+    sanitizedCodingAnswers[String(k)] = String(v ?? '').slice(0, 12000);
+  }
+
+  const sanitizedCodingEvaluations: Record<string, CodingEvaluationResult> = {};
+  for (const [k, evalItem] of Object.entries(record.codingEvaluations)) {
+    if (!evalItem) continue;
+    sanitizedCodingEvaluations[String(k)] = {
+      questionId: Math.trunc(evalItem.questionId),
+      submittedCode: String(evalItem.submittedCode ?? '').slice(0, 12000),
+      lastDisplayOutput: String(evalItem.lastDisplayOutput ?? '').slice(0, 8000),
+      lastError: evalItem.lastError ? String(evalItem.lastError).slice(0, 4000) : null,
+      marksAwarded: Math.trunc(evalItem.marksAwarded),
+      maxMarks: Math.trunc(evalItem.maxMarks),
+      passedTests: Math.trunc(evalItem.passedTests),
+      totalTests: Math.trunc(evalItem.totalTests),
+      testResults: evalItem.testResults.map((tc) => ({
+        id: String(tc.id),
+        label: String(tc.label),
+        stdin: String(tc.stdin ?? ''),
+        actualOutput: String(tc.actualOutput ?? '').slice(0, 4000),
+        error: tc.error ? String(tc.error).slice(0, 2000) : null,
+        passed: Boolean(tc.passed),
+      })),
+    };
+  }
+
+  const trimmedName = record.studentName.trim().slice(0, 100);
+  const safeName = trimmedName.length >= 2 ? trimmedName : 'Student';
+
+  return {
+    id: record.id,
+    studentName: safeName,
+    submittedAt: record.submittedAt.slice(0, 40),
+    createdAt: serverTimestamp(),
+    totalScore: Math.min(35, Math.max(0, Number(record.totalScore))),
+    maxScore: TOTAL_MARKS,
+    percentage: Math.min(100, Math.max(0, Number(record.percentage))),
+    correctMcqs: Math.trunc(record.correctMcqs),
+    incorrectMcqs: Math.trunc(record.incorrectMcqs),
+    unattemptedCount: Math.trunc(record.unattemptedCount),
+    codingMarks: Math.trunc(record.codingMarks),
+    sectionScores: record.sectionScores.map((s) => ({
+      section: s.section,
+      title: s.title,
+      earned: Number(s.earned),
+      max: Number(s.max),
+    })),
+    mcqAnswers: sanitizedMcqAnswers,
+    codingAnswers: sanitizedCodingAnswers,
+    codingEvaluations: sanitizedCodingEvaluations,
+  };
+}
+
+export async function saveSubmissionToFirestore(record: QuizSubmissionRecord): Promise<void> {
+  const path = `${SUBMISSIONS_COLLECTION}/${record.id}`;
+  try {
+    const payload = sanitizeSubmissionForFirestore(record);
+    await setDoc(doc(db, SUBMISSIONS_COLLECTION, record.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
 export async function evaluateAndBuildSubmission(params: {
   studentName: string;
   mcqAnswers: Record<number, 'A' | 'B' | 'C' | 'D' | undefined>;
@@ -210,35 +295,95 @@ export async function evaluateAndBuildSubmission(params: {
     codingEvaluations,
   };
 
-  saveSubmission(record);
+  await saveSubmissionToFirestore(record);
   return record;
 }
 
-export function loadSubmissions(): QuizSubmissionRecord[] {
+function mapDocToSubmissionRecord(raw: Record<string, unknown>): QuizSubmissionRecord {
+  const rawMcq = (raw.mcqAnswers as Record<string, 'A' | 'B' | 'C' | 'D'>) || {};
+  const mcqAnswers: Record<number, 'A' | 'B' | 'C' | 'D' | undefined> = {};
+  for (const [k, v] of Object.entries(rawMcq)) {
+    mcqAnswers[Number(k)] = v;
+  }
+
+  const rawCoding = (raw.codingAnswers as Record<string, string>) || {};
+  const codingAnswers: Record<number, string> = {};
+  for (const [k, v] of Object.entries(rawCoding)) {
+    codingAnswers[Number(k)] = v;
+  }
+
+  const rawEvals = (raw.codingEvaluations as Record<string, CodingEvaluationResult>) || {};
+  const codingEvaluations: Record<number, CodingEvaluationResult> = {};
+  for (const [k, v] of Object.entries(rawEvals)) {
+    codingEvaluations[Number(k)] = v;
+  }
+
+  return {
+    id: String(raw.id || ''),
+    studentName: String(raw.studentName || 'Student'),
+    submittedAt: String(raw.submittedAt || new Date().toISOString()),
+    totalScore: Number(raw.totalScore ?? 0),
+    maxScore: Number(raw.maxScore ?? TOTAL_MARKS),
+    percentage: Number(raw.percentage ?? 0),
+    correctMcqs: Number(raw.correctMcqs ?? 0),
+    incorrectMcqs: Number(raw.incorrectMcqs ?? 0),
+    unattemptedCount: Number(raw.unattemptedCount ?? 0),
+    codingMarks: Number(raw.codingMarks ?? 0),
+    sectionScores: (raw.sectionScores as SectionScore[]) || [],
+    mcqAnswers,
+    codingAnswers,
+    codingOutputs: {},
+    codingEvaluations,
+  };
+}
+
+export function subscribeToSubmissions(
+  onUpdate: (records: QuizSubmissionRecord[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, SUBMISSIONS_COLLECTION),
+    orderBy('createdAt', 'desc')
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const records = snapshot.docs.map((d) =>
+        mapDocToSubmissionRecord(d.data() as Record<string, unknown>)
+      );
+      onUpdate(records);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, SUBMISSIONS_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function deleteAllSubmissionsFromFirestore(
+  records: QuizSubmissionRecord[]
+): Promise<void> {
+  if (records.length === 0) return;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    const batch = writeBatch(db);
+    for (const r of records) {
+      batch.delete(doc(db, SUBMISSIONS_COLLECTION, r.id));
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, SUBMISSIONS_COLLECTION);
   }
 }
 
-export function saveSubmission(record: QuizSubmissionRecord): void {
+export async function deleteSingleSubmission(submissionId: string): Promise<void> {
+  const path = `${SUBMISSIONS_COLLECTION}/${submissionId}`;
   try {
-    const existing = loadSubmissions();
-    const updated = [record, ...existing];
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-  } catch (err) {
-    console.error('Failed to persist quiz submission:', err);
-  }
-}
-
-export function clearAllSubmissions(): void {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // ignore
+    await deleteDoc(doc(db, SUBMISSIONS_COLLECTION, submissionId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

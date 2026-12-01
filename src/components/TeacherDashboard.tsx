@@ -4,7 +4,8 @@ import {
   ArrowLeft,
   CheckCircle2,
   ClipboardList,
-  Lock,
+  Loader2,
+  LogOut,
   MinusCircle,
   Search,
   Trash2,
@@ -16,27 +17,34 @@ import { CodingQuestionData, MCQQuestionData, QuizSubmissionRecord } from '../ty
 import { SyntaxCodeBlock } from './SyntaxCodeBlock';
 
 interface TeacherDashboardProps {
+  instructorEmail: string;
   submissions: QuizSubmissionRecord[];
-  onClearSubmissions: () => void;
+  isLoadingSubmissions: boolean;
+  loadError: string | null;
+  onClearSubmissions: () => Promise<void>;
+  onDeleteSubmission: (id: string) => Promise<void>;
   onExitTeacherMode: () => void;
-  onLockAndExit: () => void;
+  onSignOutAndExit: () => Promise<void>;
 }
 
 type QuestionOutcome = 'correct' | 'partial' | 'wrong' | 'unattempted';
 type QuestionFilter = 'all' | 'correct' | 'wrong' | 'unattempted';
 
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
+  instructorEmail,
   submissions,
+  isLoadingSubmissions,
+  loadError,
   onClearSubmissions,
+  onDeleteSubmission,
   onExitTeacherMode,
-  onLockAndExit,
+  onSignOutAndExit,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedId, setSelectedId] = useState<string | null>(
-    submissions.length > 0 ? submissions[0].id : null
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [questionFilter, setQuestionFilter] = useState<QuestionFilter>('all');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const filteredSubmissions = useMemo(() => {
     return submissions.filter((s) =>
@@ -122,6 +130,16 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     });
   }, [sequentialItems, questionFilter]);
 
+  const handleConfirmClear = async () => {
+    setIsDeleting(true);
+    try {
+      await onClearSubmissions();
+      setConfirmClear(false);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 pb-14">
       <header className="bg-white border-b border-slate-200">
@@ -140,7 +158,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 Teacher View
               </h1>
               <p className="text-xs text-slate-500 truncate">
-                Python Programming – Assessment · Student Submissions
+                Signed in as {instructorEmail}
               </p>
             </div>
           </div>
@@ -152,16 +170,15 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        onClearSubmissions();
-                        setConfirmClear(false);
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium cursor-pointer"
+                      disabled={isDeleting}
+                      onClick={handleConfirmClear}
+                      className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
                     >
-                      Confirm Clear
+                      {isDeleting ? 'Clearing...' : 'Confirm Clear'}
                     </button>
                     <button
                       type="button"
+                      disabled={isDeleting}
                       onClick={() => setConfirmClear(false)}
                       className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium cursor-pointer"
                     >
@@ -175,7 +192,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:text-red-700 hover:border-red-200 hover:bg-red-50 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Clear Records</span>
+                    <span className="hidden sm:inline">Clear Records</span>
                   </button>
                 )}
               </div>
@@ -183,11 +200,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
             <button
               type="button"
-              onClick={onLockAndExit}
+              onClick={onSignOutAndExit}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition-colors cursor-pointer"
             >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Lock View</span>
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
             </button>
           </div>
         </div>
@@ -210,7 +227,22 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
         </div>
 
-        {submissions.length === 0 ? (
+        {loadError && (
+          <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-start gap-2.5 text-sm text-red-800">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Unable to load submissions</p>
+              <p className="text-xs mt-1">{loadError}</p>
+            </div>
+          </div>
+        )}
+
+        {isLoadingSubmissions ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
+            <Loader2 className="w-7 h-7 text-indigo-600 animate-spin mx-auto" />
+            <p className="text-sm text-slate-600">Loading student submissions from database...</p>
+          </div>
+        ) : submissions.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
             <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
               <Users className="w-6 h-6" />
@@ -219,8 +251,8 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               No Student Submissions Yet
             </h2>
             <p className="text-sm text-slate-600 max-w-md mx-auto">
-              When students complete and submit the assessment on this browser, their full
-              details, scores, Python code, and outputs will appear here.
+              Whenever a student completes and submits the assessment from any device or browser,
+              their submission will appear here automatically in real time.
             </p>
             <button
               type="button"
@@ -301,7 +333,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             {/* Right: Detailed Sequential Question-by-Question Review (Q1 -> Q20) */}
             {selectedSubmission && (
               <div className="lg:col-span-8 space-y-5">
-                {/* Student Overview Card */}
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -313,13 +344,23 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                         {selectedSubmission.studentName}
                       </h2>
                     </div>
-                    <div className="text-right">
-                      <p className="font-display text-2xl font-bold text-indigo-700 tabular-nums">
-                        {selectedSubmission.totalScore} / {selectedSubmission.maxScore}
-                      </p>
-                      <p className="text-xs text-slate-500 font-mono tabular-nums">
-                        {selectedSubmission.percentage}%
-                      </p>
+                    <div className="flex items-center gap-4">
+                      <div className="text-right">
+                        <p className="font-display text-2xl font-bold text-indigo-700 tabular-nums">
+                          {selectedSubmission.totalScore} / {selectedSubmission.maxScore}
+                        </p>
+                        <p className="text-xs text-slate-500 font-mono tabular-nums">
+                          {selectedSubmission.percentage}%
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSubmission(selectedSubmission.id)}
+                        title="Delete this submission"
+                        className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-red-700 hover:border-red-200 hover:bg-red-50 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
 

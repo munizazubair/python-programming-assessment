@@ -1,0 +1,121 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'munizazubairkhan@gmail.com' &&
+         request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidSubmission(data, submissionId) {
+      return data.keys().hasAll([
+          'id',
+          'studentName',
+          'submittedAt',
+          'createdAt',
+          'totalScore',
+          'maxScore',
+          'percentage',
+          'correctMcqs',
+          'incorrectMcqs',
+          'unattemptedCount',
+          'codingMarks',
+          'sectionScores',
+          'mcqAnswers',
+          'codingAnswers',
+          'codingEvaluations'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'studentName',
+          'submittedAt',
+          'createdAt',
+          'totalScore',
+          'maxScore',
+          'percentage',
+          'correctMcqs',
+          'incorrectMcqs',
+          'unattemptedCount',
+          'codingMarks',
+          'sectionScores',
+          'mcqAnswers',
+          'codingAnswers',
+          'codingEvaluations'
+        ]) &&
+        data.id is string &&
+        data.id == submissionId &&
+        data.studentName is string &&
+        data.studentName.size() >= 2 &&
+        data.studentName.size() <= 100 &&
+        data.submittedAt is string &&
+        data.submittedAt.size() >= 10 &&
+        data.submittedAt.size() <= 40 &&
+        data.createdAt == request.time &&
+        data.maxScore == 35 &&
+        data.totalScore is number &&
+        data.totalScore >= 0 &&
+        data.totalScore <= 35 &&
+        data.percentage is number &&
+        data.percentage >= 0 &&
+        data.percentage <= 100 &&
+        data.correctMcqs is int &&
+        data.correctMcqs >= 0 &&
+        data.correctMcqs <= 17 &&
+        data.incorrectMcqs is int &&
+        data.incorrectMcqs >= 0 &&
+        data.incorrectMcqs <= 17 &&
+        data.unattemptedCount is int &&
+        data.unattemptedCount >= 0 &&
+        data.unattemptedCount <= 20 &&
+        data.codingMarks is int &&
+        data.codingMarks >= 0 &&
+        data.codingMarks <= 15 &&
+        data.sectionScores is list &&
+        data.sectionScores.size() == 4 &&
+        data.sectionScores[0] is map &&
+        data.mcqAnswers is map &&
+        data.mcqAnswers.size() <= 17 &&
+        data.codingAnswers is map &&
+        data.codingAnswers.size() <= 3 &&
+        data.codingEvaluations is map &&
+        data.codingEvaluations.size() <= 3;
+    }
+
+    match /submissions/{submissionId} {
+      allow get: if isAdmin() && isValidId(submissionId);
+      allow list: if isAdmin();
+      allow create: if isValidId(submissionId) && isValidSubmission(incoming(), submissionId);
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(submissionId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+  }
+}

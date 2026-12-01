@@ -1,0 +1,124 @@
+{
+  "entities": {
+    "Submission": {
+      "title": "Quiz Submission",
+      "description": "A student's evaluated Python Programming assessment submission.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique submission identifier",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "description": "Full name entered by the student",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp of submission",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore timestamp"
+        },
+        "totalScore": {
+          "type": "number",
+          "description": "Total marks earned out of 35"
+        },
+        "maxScore": {
+          "type": "number",
+          "description": "Maximum assessment marks (35)"
+        },
+        "percentage": {
+          "type": "number",
+          "description": "Percentage score (0-100)"
+        },
+        "correctMcqs": {
+          "type": "integer",
+          "description": "Number of correct MCQ and Output Prediction answers"
+        },
+        "incorrectMcqs": {
+          "type": "integer",
+          "description": "Number of incorrect MCQ and Output Prediction answers"
+        },
+        "unattemptedCount": {
+          "type": "integer",
+          "description": "Number of unattempted questions"
+        },
+        "codingMarks": {
+          "type": "integer",
+          "description": "Marks earned in Section D coding questions (0-15)"
+        },
+        "sectionScores": {
+          "type": "array",
+          "description": "Breakdown across Sections A, B, C, and D"
+        },
+        "mcqAnswers": {
+          "type": "object",
+          "description": "Map of question ID string to selected option A/B/C/D"
+        },
+        "codingAnswers": {
+          "type": "object",
+          "description": "Map of coding question ID string to submitted Python code"
+        },
+        "codingEvaluations": {
+          "type": "object",
+          "description": "Map of coding question ID string to automated test evaluation results"
+        }
+      },
+      "required": [
+        "id",
+        "studentName",
+        "submittedAt",
+        "createdAt",
+        "totalScore",
+        "maxScore",
+        "percentage",
+        "correctMcqs",
+        "incorrectMcqs",
+        "unattemptedCount",
+        "codingMarks",
+        "sectionScores",
+        "mcqAnswers",
+        "codingAnswers",
+        "codingEvaluations"
+      ]
+    },
+    "AdminUser": {
+      "title": "Admin User",
+      "description": "Instructor account record granting read/delete access to submissions.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        },
+        "role": {
+          "type": "string",
+          "enum": ["instructor"]
+        }
+      },
+      "required": ["email", "role"]
+    }
+  },
+  "firestore": {
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student assessment submissions written upon quiz completion and readable only by the instructor."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Explicit instructor role documents."
+    }
+  }
+}

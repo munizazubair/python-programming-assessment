@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   AlertTriangle,
   Bookmark,
@@ -6,6 +7,7 @@ import {
   ChevronRight,
   Loader2,
   Lock,
+  LogIn,
   Send,
   X,
 } from 'lucide-react';
@@ -19,10 +21,12 @@ import { ResultsDashboard } from './components/ResultsDashboard';
 import { TeacherDashboard } from './components/TeacherDashboard';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { QUIZ_QUESTIONS } from './data/questions';
+import { auth, googleProvider } from './firebase';
 import {
-  clearAllSubmissions,
+  deleteAllSubmissionsFromFirestore,
+  deleteSingleSubmission,
   evaluateAndBuildSubmission,
-  loadSubmissions,
+  subscribeToSubmissions,
 } from './services/evaluationService';
 import {
   CodingQuestionData,
@@ -33,8 +37,7 @@ import {
 
 type AppView = 'welcome' | 'quiz' | 'results' | 'teacher';
 
-const TEACHER_PASSCODE = 'teacher2026';
-const TEACHER_SESSION_KEY = 'py_assessment_teacher_unlocked';
+const INSTRUCTOR_EMAIL = 'munizazubairkhan@gmail.com';
 
 function buildInitialCodingAnswers(): Record<number, string> {
   const map: Record<number, string> = {};
@@ -77,29 +80,62 @@ export default function App() {
 
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [isEvaluating, setIsEvaluating] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [latestSubmission, setLatestSubmission] = useState<QuizSubmissionRecord | null>(null);
-  const [allSubmissions, setAllSubmissions] = useState<QuizSubmissionRecord[]>(() =>
-    loadSubmissions()
+
+  // Firebase Auth & Real-time Submissions State (Instructor Only)
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [allSubmissions, setAllSubmissions] = useState<QuizSubmissionRecord[]>([]);
+  const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(false);
+  const [submissionsError, setSubmissionsError] = useState<string | null>(null);
+
+  const [showTeacherLoginModal, setShowTeacherLoginModal] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [teacherAuthError, setTeacherAuthError] = useState<string | null>(null);
+
+  const isAuthorizedInstructor = Boolean(
+    currentUser &&
+      currentUser.emailVerified &&
+      currentUser.email?.toLowerCase() === INSTRUCTOR_EMAIL
   );
 
-  // Teacher Access Gate State
-  const [isTeacherUnlocked, setIsTeacherUnlocked] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem(TEACHER_SESSION_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [showTeacherLoginModal, setShowTeacherLoginModal] = useState(false);
-  const [teacherPasscodeInput, setTeacherPasscodeInput] = useState('');
-  const [teacherPasscodeError, setTeacherPasscodeError] = useState('');
+  // Track Firebase Auth State
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthReady(true);
+    });
+    return () => unsubscribe();
+  }, []);
 
+  // Subscribe to Firestore submissions ONLY when auth is ready and user is authorized instructor
+  useEffect(() => {
+    if (!authReady || !isAuthorizedInstructor || view !== 'teacher') {
+      return;
+    }
+    setIsLoadingSubmissions(true);
+    setSubmissionsError(null);
+    const unsubscribe = subscribeToSubmissions(
+      (records) => {
+        setAllSubmissions(records);
+        setIsLoadingSubmissions(false);
+      },
+      (err) => {
+        setSubmissionsError(err.message);
+        setIsLoadingSubmissions(false);
+      }
+    );
+    return () => unsubscribe();
+  }, [authReady, isAuthorizedInstructor, view]);
+
+  // Support #teacher URL shortcut
   useEffect(() => {
     const checkTeacherHash = () => {
       if (window.location.hash === '#teacher') {
-        if (isTeacherUnlocked) {
+        if (isAuthorizedInstructor) {
           setView('teacher');
-        } else {
+        } else if (authReady) {
           setShowTeacherLoginModal(true);
         }
       }
@@ -107,7 +143,7 @@ export default function App() {
     checkTeacherHash();
     window.addEventListener('hashchange', checkTeacherHash);
     return () => window.removeEventListener('hashchange', checkTeacherHash);
-  }, [isTeacherUnlocked]);
+  }, [authReady, isAuthorizedInstructor]);
 
   const hasSubmittedRef = useRef(false);
   const latestQuizStateRef = useRef({
@@ -128,6 +164,7 @@ export default function App() {
     if (hasSubmittedRef.current) return;
     hasSubmittedRef.current = true;
     setShowSubmitModal(false);
+    setSubmitError(null);
     setIsEvaluating(true);
 
     const snapshot = latestQuizStateRef.current;
@@ -140,8 +177,15 @@ export default function App() {
         codingOutputs: snapshot.codingOutputs,
       });
       setLatestSubmission(record);
-      setAllSubmissions(loadSubmissions());
       setView('results');
+    } catch (err) {
+      hasSubmittedRef.current = false;
+      setSubmitError(
+        err instanceof Error
+          ? 'Could not save your assessment to the server. Please check your internet connection and click Submit Quiz again.'
+          : 'Submission failed. Please try again.'
+      );
+      setShowSubmitModal(true);
     } finally {
       setIsEvaluating(false);
     }
@@ -157,51 +201,65 @@ export default function App() {
     setCodingOutputs({});
     setMarkedIds(new Set());
     setLatestSubmission(null);
+    setSubmitError(null);
     setShowSubmitModal(false);
     setView('quiz');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleRequestTeacherAccess = () => {
-    if (isTeacherUnlocked) {
-      setAllSubmissions(loadSubmissions());
+    if (isAuthorizedInstructor) {
       setView('teacher');
       return;
     }
-    setTeacherPasscodeInput('');
-    setTeacherPasscodeError('');
+    setTeacherAuthError(null);
     setShowTeacherLoginModal(true);
   };
 
-  const handleVerifyTeacherPasscode = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (teacherPasscodeInput.trim() === TEACHER_PASSCODE) {
-      try {
-        sessionStorage.setItem(TEACHER_SESSION_KEY, 'true');
-      } catch {
-        // ignore
+  const handleInstructorGoogleSignIn = async () => {
+    setIsSigningIn(true);
+    setTeacherAuthError(null);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const email = cred.user.email?.toLowerCase();
+      if (!cred.user.emailVerified || email !== INSTRUCTOR_EMAIL) {
+        await signOut(auth);
+        setTeacherAuthError(
+          `Signed in as ${cred.user.email || 'unknown account'}. Only the authorized instructor account can open Teacher View.`
+        );
+        return;
       }
-      setIsTeacherUnlocked(true);
       setShowTeacherLoginModal(false);
-      setTeacherPasscodeInput('');
-      setTeacherPasscodeError('');
-      setAllSubmissions(loadSubmissions());
       setView('teacher');
-    } else {
-      setTeacherPasscodeError('Incorrect passcode. Only the instructor can access this view.');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = window.location.hostname;
+        setTeacherAuthError(
+          `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setTeacherAuthError('Sign-in window was closed. Please try again.');
+      } else {
+        setTeacherAuthError(
+          err instanceof Error ? err.message : 'Google sign-in failed. Please try again.'
+        );
+      }
+    } finally {
+      setIsSigningIn(false);
     }
   };
 
-  const handleLockAndExitTeacher = () => {
+  const handleSignOutAndExitTeacher = async () => {
     try {
-      sessionStorage.removeItem(TEACHER_SESSION_KEY);
+      await signOut(auth);
     } catch {
       // ignore
     }
     if (window.location.hash === '#teacher') {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-    setIsTeacherUnlocked(false);
+    setAllSubmissions([]);
     setView('welcome');
   };
 
@@ -239,18 +297,25 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleClearRecords = () => {
-    clearAllSubmissions();
-    setAllSubmissions([]);
+  const handleClearRecords = async () => {
+    await deleteAllSubmissionsFromFirestore(allSubmissions);
   };
 
-  if (view === 'teacher' && isTeacherUnlocked) {
+  const handleDeleteSubmission = async (id: string) => {
+    await deleteSingleSubmission(id);
+  };
+
+  if (view === 'teacher' && isAuthorizedInstructor && currentUser) {
     return (
       <TeacherDashboard
+        instructorEmail={currentUser.email || INSTRUCTOR_EMAIL}
         submissions={allSubmissions}
+        isLoadingSubmissions={isLoadingSubmissions}
+        loadError={submissionsError}
         onClearSubmissions={handleClearRecords}
+        onDeleteSubmission={handleDeleteSubmission}
         onExitTeacherMode={() => setView('welcome')}
-        onLockAndExit={handleLockAndExitTeacher}
+        onSignOutAndExit={handleSignOutAndExitTeacher}
       />
     );
   }
@@ -273,7 +338,7 @@ export default function App() {
           onRequestTeacherAccess={handleRequestTeacherAccess}
         />
 
-        {/* Passcode-Protected Instructor Modal */}
+        {/* Instructor Google Sign-In Modal */}
         {showTeacherLoginModal && (
           <div
             className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
@@ -292,10 +357,10 @@ export default function App() {
                       id="teacher-login-title"
                       className="font-display text-base font-bold text-slate-900"
                     >
-                      Instructor Access
+                      Instructor Login
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Enter the teacher passcode to continue.
+                      Sign in with your instructor Google account to view student submissions.
                     </p>
                   </div>
                 </div>
@@ -309,49 +374,43 @@ export default function App() {
                 </button>
               </div>
 
-              <form onSubmit={handleVerifyTeacherPasscode} className="space-y-3">
-                <div>
-                  <label
-                    htmlFor="teacher-passcode-input"
-                    className="block text-xs font-medium text-slate-700 mb-1"
-                  >
-                    Teacher Passcode
-                  </label>
-                  <input
-                    id="teacher-passcode-input"
-                    type="password"
-                    autoFocus
-                    value={teacherPasscodeInput}
-                    onChange={(e) => {
-                      setTeacherPasscodeInput(e.target.value);
-                      if (teacherPasscodeError) setTeacherPasscodeError('');
-                    }}
-                    placeholder="Enter passcode"
-                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                  />
-                  {teacherPasscodeError && (
-                    <p className="mt-1.5 text-xs font-medium text-red-600" role="alert">
-                      {teacherPasscodeError}
-                    </p>
-                  )}
+              {teacherAuthError && (
+                <div
+                  className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700"
+                  role="alert"
+                >
+                  {teacherAuthError}
                 </div>
+              )}
 
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowTeacherLoginModal(false)}
-                    className="px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    Unlock Teacher View
-                  </button>
-                </div>
-              </form>
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={handleInstructorGoogleSignIn}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+                >
+                  {isSigningIn ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Signing in...</span>
+                    </>
+                  ) : (
+                    <>
+                      <LogIn className="w-4 h-4" />
+                      <span>Sign in with Google</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTeacherLoginModal(false)}
+                  className="w-full px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -365,7 +424,10 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <QuizHeader
         studentName={studentName}
-        onRequestSubmit={() => setShowSubmitModal(true)}
+        onRequestSubmit={() => {
+          setSubmitError(null);
+          setShowSubmitModal(true);
+        }}
         isSubmitting={isEvaluating}
       />
 
@@ -469,7 +531,10 @@ export default function App() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setShowSubmitModal(true)}
+                    onClick={() => {
+                      setSubmitError(null);
+                      setShowSubmitModal(true);
+                    }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium transition-colors cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
@@ -491,7 +556,10 @@ export default function App() {
               answeredQuestionIds={answeredQuestionIds}
               markedQuestionIds={markedIds}
               onSelectQuestion={handleSelectQuestion}
-              onRequestSubmit={() => setShowSubmitModal(true)}
+              onRequestSubmit={() => {
+                setSubmitError(null);
+                setShowSubmitModal(true);
+              }}
               isSubmitting={isEvaluating}
             />
           </div>
@@ -555,6 +623,13 @@ export default function App() {
               </div>
             )}
 
+            {submitError && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{submitError}</span>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
@@ -581,10 +656,10 @@ export default function App() {
           <div className="bg-white border border-slate-200 rounded-xl max-w-sm w-full p-6 text-center space-y-3">
             <Loader2 className="w-8 h-8 text-indigo-600 animate-spin mx-auto" />
             <h2 className="font-display text-lg font-bold text-slate-900">
-              Checking Your Answers
+              Submitting Your Assessment
             </h2>
             <p className="text-sm text-slate-600">
-              Running your Python programs and calculating your score...
+              Checking your answers and saving your submission...
             </p>
           </div>
         </div>
