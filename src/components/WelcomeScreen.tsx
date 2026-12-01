@@ -170,7 +170,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                   type="submit"
                   className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-display font-semibold text-sm transition-colors cursor-pointer"
                 >
-                  <span>Start Assessment</span>
+                  <span>Start Exam</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>

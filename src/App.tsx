@@ -236,7 +236,7 @@ export default function App() {
       if (code === 'auth/unauthorized-domain') {
         const host = window.location.hostname;
         setTeacherAuthError(
-          `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+          `To sign in on "${host}", add "${host}" under Authentication → Settings → Authorized domains in Firebase project gen-lang-client-0795046417 (or open Instructor Login from your AI Studio app URL—all Vercel student submissions appear there too).`
         );
       } else if (code === 'auth/popup-closed-by-user') {
         setTeacherAuthError('Sign-in window was closed. Please try again.');
